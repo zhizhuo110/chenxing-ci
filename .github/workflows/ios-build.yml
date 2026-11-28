@@ -1,0 +1,101 @@
+name: ios-build
+
+# 这是编译壳。
+# 这个仓库是公开的，里面只有这一个文件，没有一行 App 源码。
+# 源码在私有仓库 zhizhuo110/chenxing 里，靠 SRC_TOKEN 在运行时拉下来。
+#
+# 为什么这么做：
+#   公开仓库的标准 runner 完全免费、不扣额度；
+#   私有仓库的 macOS runner 按 $0.062/分钟 扣每月 $12 的额度。
+#   这样既 0 消耗，源码又只有自己能看到。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+
+    steps:
+      - name: 拉私有仓库的源码
+        env:
+          SRC_TOKEN: ${{ secrets.SRC_TOKEN }}
+        run: |
+          git clone --depth 1 \
+            "https://x-access-token:${SRC_TOKEN}@github.com/zhizhuo110/chenxing.git" src
+          echo "拉到了 $(cd src && git rev-parse --short HEAD) 这版"
+
+      - name: 列出所有 Xcode 和它们的 iOS SDK
+        run: |
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            sdkdir="$app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs"
+            v=$(ls "$sdkdir" 2>/dev/null | sed -E 's/iPhoneOS([0-9]+).*/\1/' | sort -n | tail -1)
+            echo "$(basename "$app")  ->  iOS SDK ${v:-无}"
+          done
+
+      - name: 优先选带 iOS 26 SDK 的那个 Xcode
+        run: |
+          BEST=""
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            sdkdir="$app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs"
+            v=$(ls "$sdkdir" 2>/dev/null | sed -E 's/iPhoneOS([0-9]+).*/\1/' | sort -n | tail -1)
+            if [ -n "$v" ] && [ "$v" -ge 26 ]; then
+              BEST="$app"
+            fi
+          done
+
+          if [ -n "$BEST" ]; then
+            echo "选中 $BEST"
+            sudo xcode-select -s "$BEST/Contents/Developer"
+          else
+            echo "::warning::这台 runner 没有 iOS 26 SDK，AlarmKit 那段会被跳过"
+          fi
+
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version || true
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project src/ChenXing.xcodeproj \
+            -scheme ChenXing \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee build.log
+
+      - name: 结果写进运行摘要
+        if: always()
+        run: |
+          {
+            echo "## 编译结果"
+            echo ""
+            echo "- Xcode: $(xcodebuild -version | head -1)"
+            echo "- iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo 未知)"
+            echo "- 源码版本: $(cd src && git rev-parse --short HEAD)"
+            echo ""
+            echo "### 结论"
+            echo '```'
+            grep -aE "BUILD SUCCEEDED|BUILD FAILED" build.log | tail -1 || echo "没拿到结论"
+            echo '```'
+            echo "### error"
+            echo '```'
+            grep -aE "error:" build.log | sed -E 's|^/Users/runner/work/[^ ]*/(src/)?||' | sort -u | head -40 || echo "无"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 日志留档
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
