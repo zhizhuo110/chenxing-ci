@@ -2,7 +2,8 @@ name: ios-build
 
 # 这是编译壳。
 # 这个仓库是公开的，里面只有这一个文件，没有一行 App 源码。
-# 源码在私有仓库 zhizhuo110/chenxing 里，靠 SRC_TOKEN 在运行时拉下来。
+# 源码在一个私有仓库里，运行时用只读 deploy key 拉下来；仓库地址也存在 secret 里，
+# 所以这个文件里既看不到源码，也看不到源码在哪里。
 #
 # 为什么这么做：
 #   公开仓库的标准 runner 完全免费、不扣额度；
@@ -20,9 +21,10 @@ jobs:
     timeout-minutes: 40
 
     steps:
-      - name: 拉私有仓库的源码
+      - name: 拉源码
         env:
           SRC_SSH_KEY: ${{ secrets.SRC_SSH_KEY }}
+          SRC_REPO: ${{ secrets.SRC_REPO }}
         run: |
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$SRC_SSH_KEY" > ~/.ssh/id_deploy
@@ -30,7 +32,7 @@ jobs:
           # 走 443 端口，避免 runner 出站 22 被限
           ssh-keyscan -p 443 ssh.github.com >> ~/.ssh/known_hosts 2>/dev/null
           GIT_SSH_COMMAND="ssh -i ~/.ssh/id_deploy -p 443 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
-            git clone --depth 1 git@ssh.github.com:zhizhuo110/chenxing.git src
+            git clone --depth 1 "git@ssh.github.com:${SRC_REPO}.git" src
           echo "拉到了 $(cd src && git rev-parse --short HEAD) 这版"
 
       - name: 列出所有 Xcode 和它们的 iOS SDK
@@ -76,6 +78,25 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build 2>&1 | tee build.log
+
+      - name: 打成未签名 ipa
+        run: |
+          APP=$(find build -name "ChenXing.app" -type d | head -1)
+          echo "产物: $APP"
+          if [ -z "$APP" ]; then echo "::error::没找到 ChenXing.app"; exit 1; fi
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist" || true
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist" || true
+          rm -rf Payload && mkdir -p Payload
+          cp -R "$APP" Payload/ChenXing.app
+          zip -qry ChenXing-unsigned.ipa Payload
+          ls -lh ChenXing-unsigned.ipa
+
+      - name: 上传 ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: chenxing-ipa
+          path: ChenXing-unsigned.ipa
+          if-no-files-found: error
 
       - name: 结果写进运行摘要
         if: always()
