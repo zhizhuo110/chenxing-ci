@@ -22,10 +22,15 @@ jobs:
     steps:
       - name: 拉私有仓库的源码
         env:
-          SRC_TOKEN: ${{ secrets.SRC_TOKEN }}
+          SRC_SSH_KEY: ${{ secrets.SRC_SSH_KEY }}
         run: |
-          git clone --depth 1 \
-            "https://x-access-token:${SRC_TOKEN}@github.com/zhizhuo110/chenxing.git" src
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SRC_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          # 走 443 端口，避免 runner 出站 22 被限
+          ssh-keyscan -p 443 ssh.github.com >> ~/.ssh/known_hosts 2>/dev/null
+          GIT_SSH_COMMAND="ssh -i ~/.ssh/id_deploy -p 443 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+            git clone --depth 1 git@ssh.github.com:zhizhuo110/chenxing.git src
           echo "拉到了 $(cd src && git rev-parse --short HEAD) 这版"
 
       - name: 列出所有 Xcode 和它们的 iOS SDK
